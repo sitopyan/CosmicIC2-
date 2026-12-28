@@ -5,7 +5,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o cosmic-v7.zip
+      - name: unpack newest archive
+        run: unzip -o "$(ls cosmic-v*.zip | sort -V | tail -1)"
+      - name: get IC2
+        run: |
+          mkdir -p libs
+          F=industrialcraft-2-2.2.828-experimental
+          for u in "https://maven.ic2.player.to/net/industrial-craft/industrialcraft-2/2.2.828-experimental/$F-dev.jar" \
+                   "https://mediafilez.forgecdn.net/files/6833/54/$F.jar" \
+                   "https://edge.forgecdn.net/files/6833/54/$F.jar"; do
+            echo "try $u"
+            curl -fL --retry 2 -o libs/ic2.jar "$u" && unzip -l libs/ic2.jar | grep -q ic2/api/energy/tile/IEnergySink && break
+            rm -f libs/ic2.jar
+          done
+          test -f libs/ic2.jar || { echo "::error::IC2 jar download failed"; exit 1; }
+          sed -i "s|.*net.industrial-craft:industrialcraft-2.*|    compileOnly files('libs/ic2.jar')|" build.gradle
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -19,7 +33,7 @@ jobs:
         run: |
           gradle build --no-daemon > build.log 2>&1 && exit 0
           cat build.log
-          msg=$(grep -E -A25 "What went wrong|error:" build.log | head -60 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+          msg=$(grep -E -A25 "What went wrong|error:" build.log | head -80 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
           echo "::error::$msg"
           exit 1
       - uses: actions/upload-artifact@v4
