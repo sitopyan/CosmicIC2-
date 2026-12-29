@@ -1,0 +1,64 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack newest archive
+        run: unzip -o "$(ls cosmic-v*.zip | sort -V | tail -1)"
+      - name: get IC2 and NEI
+        run: |
+          mkdir -p libs
+          F=industrialcraft-2-2.2.828-experimental
+          for u in "https://maven.ic2.player.to/net/industrial-craft/industrialcraft-2/2.2.828-experimental/$F-dev.jar" \
+                   "https://mediafilez.forgecdn.net/files/6833/54/$F.jar" \
+                   "https://edge.forgecdn.net/files/6833/54/$F.jar"; do
+            curl -fL --retry 2 -o libs/ic2.jar "$u" && unzip -l libs/ic2.jar | grep -q ic2/api/energy/tile/IEnergySink && break
+            rm -f libs/ic2.jar
+          done
+          test -f libs/ic2.jar || { echo "::error::IC2 jar download failed"; exit 1; }
+          sed -i "s|.*net.industrial-craft:industrialcraft-2.*|    compileOnly files('libs/ic2.jar')|" build.gradle
+          N=NotEnoughItems/1.7.10-1.0.5.120/NotEnoughItems-1.7.10-1.0.5.120-dev.jar
+          G=com/github/GTNewHorizons/NotEnoughItems/2.8.93-GTNH/NotEnoughItems-2.8.93-GTNH-dev.jar
+          for u in "http://chickenbones.net/maven/codechicken/$N" \
+                   "https://maven.covers1624.net/codechicken/$N" \
+                   "https://maven.minecraftforge.net/codechicken/$N" \
+                   "https://nexus.gtnewhorizons.com/repository/public/$G"; do
+            curl -fL --max-time 60 -o libs/nei.jar "$u" && unzip -l libs/nei.jar | grep -q codechicken/nei/recipe/TemplateRecipeHandler && break
+            rm -f libs/nei.jar
+          done
+          if [ -f libs/nei.jar ] && [ -d nei-src ]; then
+            mkdir -p src/main/java/cosmic/nei
+            cp nei-src/*.java src/main/java/cosmic/nei/
+            sed -i "s|.*files('libs/ic2.jar')|&\n    compileOnly files('libs/nei.jar')|" build.gradle
+            echo "::notice::NEI support included"
+          else
+            echo "::warning::NEI jar not found, building without NEI pages"
+          fi
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: build
+        run: |
+          gradle build --no-daemon > build.log 2>&1 && exit 0
+          if [ -d src/main/java/cosmic/nei ]; then
+            echo "::warning::build with NEI failed, retrying without it: $(grep -m3 'error:' build.log | tr '\n' ' ')"
+            rm -rf src/main/java/cosmic/nei
+            sed -i "/libs\/nei.jar/d" build.gradle
+            gradle build --no-daemon > build.log 2>&1 && exit 0
+          fi
+          cat build.log
+          msg=$(grep -E -A6 "What went wrong|error:" build.log | head -90 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+          echo "::error::$msg"
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CosmicIC2-jar
+          path: build/libs/*.jar
